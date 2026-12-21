@@ -40,6 +40,7 @@
 		info: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5h.01"/></svg>`,
 		key: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2"/><path d="m17 6 3 3"/><path d="m14 9 2 2"/></svg>`,
 		lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
+		id_card: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16a3 3 0 0 1 6 0M14 10h4M14 14h3"/></svg>`,
 		user_plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="4"/><path d="M2 21a8 8 0 0 1 16 0M19 8v6M16 11h6"/></svg>`,
 		filter: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg>`,
 		clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
@@ -554,7 +555,6 @@
 						<div class="us-filters" role="tablist">
 							<button class="us-filter active" data-type="">${t("All")}</button>
 							<button class="us-filter" data-type="System User">${t("System")}</button>
-							<button class="us-filter" data-type="Website User">${t("Website")}</button>
 							<div class="us-role-filter">
 								<button type="button" class="us-role-filter-btn" aria-haspopup="listbox" aria-expanded="false" title="${t("Filter by role")}">
 									${ICONS.filter}<span class="us-role-filter-label">${t("Role")}</span>
@@ -577,6 +577,7 @@
 								</div>
 							</div>
 						</div>
+						<div class="us-combos" role="group" aria-label="${t("Groups")}"></div>
 						<div class="us-list" role="listbox"></div>
 					</div>
 
@@ -595,6 +596,11 @@
 							<label class="us-field">
 								<span>${t("Email")}</span>
 								<input class="us-new-email" type="text" inputmode="email" placeholder="name@example.com" ${NO_AUTOFILL}>
+							</label>
+							<label class="us-field us-employee-field" hidden>
+								<span>${t("Link to employee (optional)")}</span>
+								<input class="us-new-employee" type="text" list="us-employee-options" placeholder="${t("Search employees without a user")}" ${NO_AUTOFILL}>
+								<datalist id="us-employee-options"></datalist>
 							</label>
 						</div>
 						<div class="us-field us-profiles" hidden>
@@ -836,6 +842,78 @@
 			}, 200);
 		});
 
+		// ---------- combos: named sets of users, e.g. one per kind of testing ----------
+
+		const COMBO_KEY = "user_switcher_combo";
+		const $combos = $root.find(".us-combos");
+		state.combo = localStorage.getItem(COMBO_KEY) || "";
+		$root.toggleClass("us-combo-mode", !!state.combo);
+
+		function load_combos() {
+			return frappe.call({ method: `${API}.get_combos`, type: "GET" }).then((r) => set_combos(r.message || []));
+		}
+
+		function set_combos(combos) {
+			state.combos = combos;
+			if (state.combo && !combos.some((c) => c.name === state.combo)) {
+				pick_combo("");
+				return;
+			}
+			paint_combos();
+			// The list was drawn before the combo's order was known
+			if (state.combo && state.ctx) paint_list();
+		}
+
+		const current_combo = () => (state.combos || []).find((c) => c.name === state.combo);
+
+		// Saves the new order right away in the page, then on the server
+		function reorder_combo(names) {
+			const combo = current_combo();
+			if (!combo) return;
+			const by_name = Object.fromEntries(combo.users.map((u) => [u.name, u]));
+			const rest = combo.users.filter((u) => !names.includes(u.name)).map((u) => u.name);
+			const order = [...names.filter((n) => by_name[n]), ...rest];
+			combo.users = order.map((n) => by_name[n]);
+			frappe.call({
+				method: `${API}.save_combo`,
+				args: { name: combo.name, users: order, old_name: combo.name },
+				type: "POST",
+			});
+		}
+
+		function pick_combo(name) {
+			state.combo = name;
+			$root.toggleClass("us-combo-mode", !!name);
+			name ? localStorage.setItem(COMBO_KEY, name) : localStorage.removeItem(COMBO_KEY);
+			paint_combos();
+			fetch_users();
+		}
+
+		function paint_combos() {
+			const combos = state.combos || [];
+			const chip = (name, label, count) =>
+				`<button type="button" class="us-combo-chip ${state.combo === name ? "active" : ""}" data-name="${esc(name)}">${esc(label)}${
+					count === undefined ? "" : ` <span class="us-combo-count">${count}</span>`
+				}</button>`;
+			$combos.html(
+				chip("", t("All users")) +
+					combos.map((c) => chip(c.name, c.name, c.users.length)).join("") +
+					(state.combo
+						? `<button type="button" class="us-combo-edit" title="${t("Edit this group")}">${ICONS.sliders}</button>`
+						: "") +
+					`<button type="button" class="us-combo-new" title="${t("Save a set of users for one kind of testing")}">${ICONS.plus}<span>${t("Group")}</span></button>`
+			);
+			$combos.find(".us-combo-chip").on("click", function () {
+				pick_combo(this.dataset.name);
+			});
+			$combos.find(".us-combo-new").on("click", () => combo_dialog(null));
+			$combos.find(".us-combo-edit").on("click", () => combo_dialog(combos.find((c) => c.name === state.combo)));
+		}
+
+		function combo_dialog(combo) {
+			show_panel("combo", { combo });
+		}
+
 		$root.find(".us-filter").on("click", function () {
 			$root.find(".us-filter").removeClass("active");
 			$(this).addClass("active");
@@ -1014,7 +1092,7 @@
 		function finish_drag() {
 			const moved = state.drag_name;
 			const names = pinned_rows().map((r) => r.dataset.name);
-			if (state.dropped) store.reorder_pins(names);
+			if (state.dropped) state.combo ? reorder_combo(names) : store.reorder_pins(names);
 			const saved = state.dropped;
 			state.drag_name = null;
 			state.dropped = false;
@@ -1058,6 +1136,7 @@
 						user_type: state.user_type,
 						role: JSON.stringify(state.role_filter),
 						role_match: state.role_match,
+						combo: state.combo || "",
 						cached: JSON.stringify(store.cached_names()) },
 					type: "GET",
 				})
@@ -1069,6 +1148,7 @@
 						return;
 					}
 					store.forget(ctx.stale || []);
+					if (!state.combos) load_combos();
 					state.ctx = ctx;
 					who.real = ctx.real_user.name;
 					who.real_full_name = display_name(ctx.real_user);
@@ -1136,7 +1216,8 @@
 
 			let pinned = [];
 			let most_used = [];
-			if (!state.txt) {
+			// A combo shows only its own users, so pinned and most used step aside
+			if (!state.txt && !state.combo) {
 				pinned = store
 					.pins()
 					.map(fresh)
@@ -1150,7 +1231,13 @@
 					.slice(0, MAX_MOST_USED);
 			}
 			const shown = new Set([...pinned.map((u) => u.name), ...most_used.map((e) => e.info.name)]);
-			const others = ctx.users.filter((u) => !shown.has(u.name));
+			// A combo lists its own members, the user you are viewing as included (marked Current)
+			const combo = state.combo && !state.txt ? current_combo() : null;
+			const others = combo
+				? combo.users
+						.map(fresh)
+						.filter((u) => matches_type(u) && !(ctx.is_switched && u.name === ctx.real_user.name))
+				: ctx.users.filter((u) => !shown.has(u.name));
 
 			const active_name = $list.find(".us-item.is-active").data("name");
 			$root.toggleClass("us-can-go-back", !!ctx.is_switched);
@@ -1158,7 +1245,13 @@
 
 			if (!pinned.length && !most_used.length && !others.length) {
 				$list.html(
-					empty_state(state.txt ? t("No users match “{0}”", [esc(state.txt)]) : t("No other users found"))
+					empty_state(
+						state.txt
+							? t("No users match “{0}”", [esc(state.txt)])
+							: state.combo
+							? t("No users in group “{0}” yet. Click the edit button to add some.", [esc(state.combo)])
+							: t("No other users found")
+					)
 				);
 				return;
 			}
@@ -1173,14 +1266,19 @@
 			};
 			section(t("Pinned"), pinned.map((u) => ({ u, drag: pinned.length > 1 })));
 			section(t("Most used"), most_used.map((e) => ({ u: e.info, uses: e.count })));
-			section(t("All users"), others.map((u) => ({ u })));
+			// In a combo the order is the combo's own: drag any row to change its number
+			const combo_order = state.combo && !state.txt ? current_combo()?.users.map((u) => u.name) : null;
+			if (combo_order) {
+				const pos = (u) => (combo_order.includes(u.name) ? combo_order.indexOf(u.name) : combo_order.length);
+				others.sort((a, b) => pos(a) - pos(b));
+			}
+			section(t("All users"), others.map((u) => ({ u, drag: !!combo_order && others.length > 1 })));
 
 			const $active = active_name ? $list.find(`.us-item[data-name="${CSS.escape(active_name)}"]`) : $();
 			($active.length ? $active : $list.find(".us-item").first()).addClass("is-active");
 		}
 
 		function item(u, index, uses, drag, current) {
-			const website = u.user_type === "Website User" ? `<span class="us-chip us-chip--web">${t("Website")}</span>` : "";
 			const now = current ? `<span class="us-chip us-chip--current">${t("Current")}</span>` : "";
 			const key = index <= 9 ? `<kbd class="us-num">${index}</kbd>` : `<span class="us-num us-num--none"></span>`;
 			const pinned = store.is_pinned(u.name);
@@ -1188,10 +1286,16 @@
 			const $item = $(`
 				<div class="us-item" role="option" tabindex="-1" title="${esc(drag ? [title, t("Drag to reorder")].filter(Boolean).join(" · ") : title)}">
 					${key}
-					${avatar(u)}
+					${
+						has_employee()
+							? `<button type="button" class="us-emp-link ${u.employee ? "is-linked" : ""}"
+								title="${esc(u.employee ? t("Employee {0} ({1}). Click to change or remove", [u.employee, u.employee_name || ""]) : t("Click to link an employee"))}"
+								aria-label="${t("Link employee")}">${avatar(u)}<span class="us-emp-badge">${ICONS.id_card}</span></button>`
+							: avatar(u)
+					}
 					<div class="us-item-text">
-						<span class="us-item-name"><span class="us-item-name-text">${esc(display_name(u))}</span>${now}${website}</span>
-						<span class="us-item-email">${esc(u.name)}</span>
+						<span class="us-item-name"><span class="us-item-name-text">${esc(display_name(u))}</span>${now}</span>
+						<span class="us-item-email">${esc(u.name)}${u.employee ? ` · ${esc(u.employee)}` : ""}</span>
 					</div>
 					<button class="us-pin ${pinned ? "is-pinned" : ""}" title="${pinned ? t("Unpin") : t("Pin to top")}"
 						aria-label="${pinned ? t("Unpin") : t("Pin to top")}" aria-pressed="${pinned}">${ICONS.star}</button>
@@ -1205,6 +1309,11 @@
 				.toggleClass("us-item--current", !!current)
 				// Already viewing as this user: nothing to switch, just keep its numbered slot
 				.on("click", () => (current ? close() : switch_to(u)));
+
+			$item.find(".us-emp-link").on("click", (e) => {
+				e.stopPropagation();
+				link_employee_dialog(u);
+			});
 
 			$item.find(".us-pin").on("click", (e) => {
 				e.stopPropagation();
@@ -1252,10 +1361,25 @@
 			return `<div class="us-empty">${msg}</div>`;
 		}
 
+		// ---------- link an existing user to an employee ----------
+
+		// Website pages don't get the desk boot info, so the server says it in get_context too
+		function has_employee() {
+			return !!(state.ctx?.has_employee ?? frappe.boot?.user_switcher_has_employee);
+		}
+
+		function link_employee_dialog(u) {
+			show_panel("employee", { u });
+		}
+
 		// ---------- create test user ----------
 
 		const $name = $create.find(".us-new-name");
 		const $email = $create.find(".us-new-email");
+		const $employee = $create.find(".us-new-employee");
+		const $employee_options = $create.find("#us-employee-options");
+		let employees = [];
+		let employee_timer;
 		const $role_search = $create.find(".us-role-search");
 		const $role_list = $create.find(".us-role-list");
 		let email_touched = false;
@@ -1282,6 +1406,8 @@
 			email_touched = false;
 			$name.val(seed).trigger("input");
 			setTimeout(() => $name.trigger("focus"), 30);
+			$create.find(".us-employee-field").prop("hidden", !has_employee());
+			if (has_employee()) load_employees("");
 			load_roles();
 			load_profiles();
 		}
@@ -1391,6 +1517,31 @@
 		});
 		// Clearing the email hands control back to auto-fill
 		$email.on("input", () => (email_touched = $email.val() !== ""));
+
+		function load_employees(txt) {
+			frappe
+				.call({ method: `${API}.search_unlinked_employees`, args: { txt }, type: "GET" })
+				.then((r) => {
+					employees = r.message || [];
+					$employee_options.html(
+						employees
+							.map((e) => `<option value="${esc(e.name)}">${esc([e.employee_name, e.company].filter(Boolean).join(" · "))}</option>`)
+							.join("")
+					);
+				});
+		}
+
+		// Picking an employee fills an empty name from it
+		$employee.on("input", () => {
+			const id = $employee.val().trim();
+			const picked = employees.find((e) => e.name === id);
+			if (picked) {
+				if (!$name.val().trim()) $name.val(picked.employee_name || "").trigger("input");
+				return;
+			}
+			clearTimeout(employee_timer);
+			employee_timer = setTimeout(() => load_employees(id), 250);
+		});
 		$role_search.on("input", paint_roles);
 		// Enter in the role filter should not submit the form
 		$role_search.on("keydown", (e) => {
@@ -1480,13 +1631,14 @@
 			const email = $email.val().trim();
 			if (!full_name) return $name.trigger("focus");
 			if (!email) return $email.trigger("focus");
+			const employee = has_employee() ? $employee.val().trim() : "";
 
 			const $buttons = $create.find(".us-btn").prop("disabled", true);
 			if (and_switch) frappe.dom?.freeze?.(t("Creating {0}...", [esc(full_name)]));
 			frappe
 				.call({
 					method: `${API}.create_test_user`,
-					args: { full_name, email, roles: [...state.picked], switch: and_switch ? 1 : 0 },
+					args: { full_name, email, roles: [...state.picked], switch: and_switch ? 1 : 0, employee },
 					type: "POST",
 				})
 				.then((r) => {
@@ -1853,7 +2005,7 @@
 		const $panel_body = $panel.find(".us-panel-body");
 		const $panel_actions = $panel.find(".us-panel-actions");
 		const viewed = () => state.ctx?.current_user || boot_user_info(current_user());
-		const PANELS = { why: paint_why, perms: paint_perms, cleanup: paint_cleanup };
+		const PANELS = { why: paint_why, perms: paint_perms, cleanup: paint_cleanup, combo: paint_combo, employee: paint_employee };
 
 		function show_panel(kind, opts = {}) {
 			if (kind && state.info) show_info(false);
@@ -2132,6 +2284,191 @@
 		}
 
 		// ----- Clean up: test users and role changes -----
+
+		// ----- Combo: a named set of users for one kind of testing -----
+
+		function paint_combo({ combo } = {}) {
+			const picked = new Map((combo?.users || []).map((u) => [u.name, u]));
+			let found = [];
+			let timer;
+			panel_head(combo ? t("Edit group") : t("New group"), t("Pick the users for one kind of testing. The switcher then lists only them."));
+			$panel_body.html(`
+				<label class="us-field"><span>${t("Name")}</span>
+					<input class="us-combo-name-input" type="text" placeholder="${t("e.g. Expense claim testing")}" ${NO_AUTOFILL}>
+				</label>
+				<label class="us-field"><span>${t("Users")}</span>
+					<input class="us-combo-user-search" type="text" placeholder="${t("Search name, email or employee")}" ${NO_AUTOFILL}>
+				</label>
+				<div class="us-combo-users"></div>
+			`);
+			$panel_actions.html(`
+				<span class="us-form-status us-combo-status"></span>
+				${combo ? `<button type="button" class="us-btn us-btn--danger us-combo-delete">${t("Delete")}</button>` : ""}
+				<button type="button" class="us-btn us-combo-cancel">${t("Cancel")}</button>
+				<button type="button" class="us-btn us-btn--primary us-combo-save">${t("Save")}</button>
+			`);
+			const $name = $panel_body.find(".us-combo-name-input").val(combo?.name || "");
+			const $find = $panel_body.find(".us-combo-user-search");
+			const $users = $panel_body.find(".us-combo-users");
+
+			const row = (u) => `<label class="us-clean-row">
+				<input type="checkbox" value="${esc(u.name)}" ${picked.has(u.name) ? "checked" : ""}>
+				${avatar(u)}
+				<span class="us-item-text">
+					<span class="us-item-name"><span class="us-item-name-text">${esc(display_name(u))}</span></span>
+					<span class="us-item-email">${esc(u.name)}${u.employee ? ` · ${esc(u.employee)}` : ""}</span>
+				</span>
+			</label>`;
+			const paint = () => {
+				const chosen = [...picked.values()];
+				const others = found.filter((u) => !picked.has(u.name));
+				$users.html(
+					(chosen.length ? `<div class="us-group">${t("In this group ({0})", [chosen.length])}</div>${chosen.map(row).join("")}` : "") +
+						`<div class="us-group">${$find.val().trim() ? t("Search results") : t("Recent users")}</div>` +
+						(others.length ? others.map(row).join("") : empty_state(t("No more users match.")))
+				);
+				$panel_actions.find(".us-combo-status").text(t("{0} selected", [picked.size]));
+			};
+			$users.on("change", "input", function () {
+				const u = found.find((x) => x.name === this.value) || picked.get(this.value);
+				this.checked ? picked.set(this.value, u) : picked.delete(this.value);
+				paint();
+			});
+			const search = () =>
+				frappe
+					.call({ method: `${API}.get_context`, args: { txt: $find.val().trim(), limit: 30 }, type: "GET" })
+					.then((r) => {
+						found = r.message?.users || [];
+						paint();
+					});
+			$find.on("input", () => {
+				clearTimeout(timer);
+				timer = setTimeout(search, 200);
+			});
+			$panel_actions.find(".us-combo-cancel").on("click", () => show_panel(null));
+			$panel_actions.find(".us-combo-save").on("click", function () {
+				const name = $name.val().trim();
+				if (!name) return $name.trigger("focus");
+				this.disabled = true;
+				frappe
+					.call({
+						method: `${API}.save_combo`,
+						args: { name, users: [...picked.keys()], old_name: combo?.name || "" },
+						type: "POST",
+					})
+					.then((r) => {
+						state.combos = r.message || [];
+						frappe.show_alert?.({ message: t("Group {0} saved", [esc(name)]), indicator: "green" });
+						show_panel(null);
+						pick_combo(name);
+					})
+					.catch(() => (this.disabled = false));
+			});
+			$panel_actions.find(".us-combo-delete").on("click", function () {
+				if (!confirm(t("Delete group {0}? The users are not changed.", [combo.name]))) return;
+				this.disabled = true;
+				frappe
+					.call({ method: `${API}.delete_combo`, args: { name: combo.name }, type: "POST" })
+					.then((r) => {
+						state.combos = r.message || [];
+						show_panel(null);
+						pick_combo("");
+					})
+					.catch(() => (this.disabled = false));
+			});
+			paint();
+			search();
+			setTimeout(() => $name.trigger("focus"), 30);
+		}
+
+		// ----- Link an existing user to an employee -----
+
+		function paint_employee({ u } = {}) {
+			let picked = "";
+			let timer;
+			panel_head(t("Link employee"), t("{0} ({1})", [display_name(u), u.name]));
+			$panel_body.html(`
+				${
+					u.employee
+						? `<div class="us-clean-row us-emp-current">
+							<span class="us-item-text">
+								<span class="us-item-name"><span class="us-item-name-text">${esc(u.employee_name || u.employee)}</span></span>
+								<span class="us-item-email">${t("Linked now: {0}", [esc(u.employee)])}</span>
+							</span>
+							<button type="button" class="us-btn us-btn--danger us-emp-remove">${t("Remove link")}</button>
+						</div>`
+						: `<div class="us-form-status">${t("Not linked to an employee yet.")}</div>`
+				}
+				<label class="us-field"><span>${u.employee ? t("Change to") : t("Employee")}</span>
+					<input class="us-emp-search" type="text" placeholder="${t("Search employee ID or name")}" ${NO_AUTOFILL}>
+				</label>
+				<div class="us-group">${t("Employees without a user")}</div>
+				<div class="us-emp-list">${empty_state(t("Loading..."))}</div>
+			`);
+			$panel_actions.html(`
+				<span class="us-form-status us-emp-status"></span>
+				<button type="button" class="us-btn us-emp-cancel">${t("Cancel")}</button>
+				<button type="button" class="us-btn us-btn--primary us-emp-save" disabled>${u.employee ? t("Change link") : t("Link")}</button>
+			`);
+			const $find = $panel_body.find(".us-emp-search");
+			const $list = $panel_body.find(".us-emp-list");
+			const set_link = (employee, btn) => {
+				btn.disabled = true;
+				return frappe
+					.call({ method: `${API}.set_user_employee`, args: { user: u.name, employee }, type: "POST" })
+					.then((r) => {
+						const m = r.message || {};
+						frappe.show_alert?.({
+							message: m.employee
+								? t("{0} linked to {1}", [esc(display_name(u)), esc(m.employee)])
+								: t("Employee link removed from {0}", [esc(display_name(u))]),
+							indicator: "green",
+						});
+						show_panel(null);
+						fetch_users();
+					})
+					.catch(() => (btn.disabled = false));
+			};
+			const search = () =>
+				frappe
+					.call({ method: `${API}.search_unlinked_employees`, args: { txt: $find.val().trim(), limit: 50 }, type: "GET" })
+					.then((r) => {
+						const rows = r.message || [];
+						$list.html(
+							rows.length
+								? rows
+										.map(
+											(e) => `<label class="us-clean-row">
+												<input type="radio" name="us-emp-pick" value="${esc(e.name)}" ${picked === e.name ? "checked" : ""}>
+												<span class="us-item-text">
+													<span class="us-item-name"><span class="us-item-name-text">${esc(e.employee_name || e.name)}</span></span>
+													<span class="us-item-email">${esc(e.name)}${e.company ? ` · ${esc(e.company)}` : ""}</span>
+												</span>
+											</label>`
+										)
+										.join("")
+								: empty_state(t("No employees without a user match."))
+						);
+					});
+			$list.on("change", "input", function () {
+				picked = this.value;
+				$panel_actions.find(".us-emp-save").prop("disabled", false);
+				$panel_actions.find(".us-emp-status").text(picked);
+			});
+			$find.on("input", () => {
+				clearTimeout(timer);
+				timer = setTimeout(search, 200);
+			});
+			$panel_body.find(".us-emp-remove").on("click", function () {
+				set_link("", this);
+			});
+			$panel_actions.find(".us-emp-cancel").on("click", () => show_panel(null));
+			$panel_actions.find(".us-emp-save").on("click", function () {
+				if (picked) set_link(picked, this);
+			});
+			search();
+			setTimeout(() => $find.trigger("focus"), 30);
+		}
 
 		function paint_cleanup() {
 			const picked = new Set();

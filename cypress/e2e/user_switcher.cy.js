@@ -68,7 +68,7 @@ describe("User Switcher E2E Tests", () => {
 			cy.get(".us-search input")
 				.should("be.visible")
 				.and("have.attr", "placeholder");
-			cy.get(".us-filters .us-filter").should("have.length.at.least", 3);
+			cy.get(".us-filters .us-filter").should("have.length", 2);
 			cy.get('.us-filters .us-filter[data-type=""]').should("have.class", "active");
 		});
 
@@ -80,15 +80,14 @@ describe("User Switcher E2E Tests", () => {
 			cy.get(".us-list").should("contain.text", "renish");
 		});
 
-		it("switches filter tabs between All, System, and Website users", () => {
+		it("switches filter tabs between All and System users", () => {
 			// Click System tab
 			cy.get('.us-filters .us-filter[data-type="System User"]').click();
 			cy.get('.us-filters .us-filter[data-type="System User"]').should("have.class", "active");
 			cy.get('.us-filters .us-filter[data-type=""]').should("not.have.class", "active");
 
-			// Click Website tab
-			cy.get('.us-filters .us-filter[data-type="Website User"]').click();
-			cy.get('.us-filters .us-filter[data-type="Website User"]').should("have.class", "active");
+			// There is no separate Website tab; website users show under All
+			cy.get('.us-filters .us-filter[data-type="Website User"]').should("not.exist");
 
 			// Reset to All
 			cy.get('.us-filters .us-filter[data-type=""]').click();

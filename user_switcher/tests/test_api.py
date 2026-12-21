@@ -2,7 +2,10 @@
 from unittest.mock import MagicMock, patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
+try:
+	from frappe.tests import IntegrationTestCase
+except ImportError:  # Frappe 15
+	from frappe.tests.utils import FrappeTestCase as IntegrationTestCase
 
 from user_switcher import api
 
@@ -186,12 +189,12 @@ class TestManageRoles(IntegrationTestCase):
 		for user in ("Administrator", "Guest"):
 			self.assertRaises(frappe.ValidationError, api.set_user_roles, user, ["Website Manager"])
 
-	def test_cannot_drop_own_system_manager(self):
+	def test_system_manager_cannot_manage_roles(self):
+		# Since switching became Administrator-only, a System Manager may not edit roles at all
 		user = self._user("us_roles_sm@example.com", ["System Manager", "Website Manager"])
 		with patch.object(api, "_real_user", return_value=user):
-			self.assertRaises(frappe.ValidationError, api.set_user_roles, user, ["Website Manager"])
-			api.set_user_roles(user, ["System Manager"])
-		self.assertEqual(api.get_user_roles(user), ["System Manager"])
+			self.assertRaises(frappe.PermissionError, api.set_user_roles, user, ["Website Manager"])
+		self.assertEqual(sorted(api.get_user_roles(user)), ["System Manager", "Website Manager"])
 
 
 class TestTesterTools(IntegrationTestCase):
@@ -551,3 +554,266 @@ class TestDoctypeAccess(IntegrationTestCase):
 		out = api.get_doctype_access(self.DOCTYPE)
 		self.assertIn("System Manager", out["user_roles"])
 		self.assertNotIn("All", out["user_roles"])
+
+
+class TestEmployeeLink(IntegrationTestCase):
+	def setUp(self):
+		frappe.set_user("Administrator")
+		if not frappe.db.exists("DocType", "Employee"):
+			self.skipTest("Employee doctype is not installed")
+		self.conf = patch.object(
+			frappe.local, "conf", frappe._dict(frappe.local.conf, user_switcher_enabled=1)
+		)
+		self.conf.start()
+		self.addCleanup(self.conf.stop)
+		self.company = frappe.get_all("Company", pluck="name", limit=1)[0]
+
+	def make_employee(self, first_name, user_id=None):
+		return frappe.get_doc(
+			{
+				"doctype": "Employee",
+				"first_name": first_name,
+				"gender": frappe.get_all("Gender", pluck="name", limit=1)[0],
+				"date_of_birth": "1990-01-01",
+				"date_of_joining": "2020-01-01",
+				"company": self.company,
+				"status": "Active",
+				"user_id": user_id,
+			}
+		).insert(ignore_permissions=True)
+
+	def make_user(self, email):
+		return frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Emp", "send_welcome_email": 0}
+		).insert(ignore_permissions=True)
+
+	def test_user_row_shows_employee_and_search_finds_it(self):
+		user = self.make_user("us_emp_row@example.com")
+		emp = self.make_employee("Zyxwv Linked", user.name)
+		for txt in (emp.name, "Zyxwv"):
+			rows = {u.name: u for u in api._find_users("Administrator", txt, None, 30)}
+			self.assertIn(user.name, rows, txt)
+			self.assertEqual(rows[user.name].employee, emp.name)
+			self.assertEqual(rows[user.name].employee_name, emp.employee_name)
+
+	def test_unlinked_search_lists_only_employees_without_user(self):
+		free = self.make_employee("Qwert Free")
+		taken = self.make_employee("Qwert Taken", self.make_user("us_emp_taken@example.com").name)
+		names = [e.name for e in api.search_unlinked_employees("Qwert")]
+		self.assertIn(free.name, names)
+		self.assertNotIn(taken.name, names)
+
+	def test_create_test_user_links_employee(self):
+		emp = self.make_employee("Asdfg New")
+		out = api.create_test_user("Asdfg New", "us_emp_new@example.com", switch=0, employee=emp.name)
+		self.assertEqual(out["employee"], emp.name)
+		self.assertEqual(frappe.db.get_value("Employee", emp.name, "user_id"), "us_emp_new@example.com")
+
+	def test_create_test_user_refuses_linked_employee(self):
+		emp = self.make_employee("Hjkl Taken", self.make_user("us_emp_owner@example.com").name)
+		self.assertRaises(
+			frappe.ValidationError,
+			api.create_test_user,
+			"Hjkl Other",
+			"us_emp_other@example.com",
+			switch=0,
+			employee=emp.name,
+		)
+
+	def test_cleanup_unlinks_employee_before_delete(self):
+		emp = self.make_employee("Bnmv Gone")
+		api.create_test_user("Bnmv Gone", "us_emp_gone@example.com", switch=0, employee=emp.name)
+		out = api.remove_test_users(["us_emp_gone@example.com"])
+		self.assertIn("us_emp_gone@example.com", out["deleted"])
+		self.assertFalse(frappe.db.get_value("Employee", emp.name, "user_id"))
+
+	def test_link_change_and_remove_employee_for_existing_user(self):
+		user = self.make_user("us_emp_existing@example.com").name
+		first = self.make_employee("Plmok First")
+		second = self.make_employee("Plmok Second")
+
+		out = api.set_user_employee(user, first.name)
+		self.assertEqual(out["employee"], first.name)
+		self.assertEqual(frappe.db.get_value("Employee", first.name, "user_id"), user)
+
+		out = api.set_user_employee(user, second.name)
+		self.assertEqual(out["employee"], second.name)
+		self.assertFalse(frappe.db.get_value("Employee", first.name, "user_id"))
+
+		out = api.set_user_employee(user, "")
+		self.assertIsNone(out["employee"])
+		self.assertFalse(frappe.db.get_value("Employee", second.name, "user_id"))
+
+	def test_link_refuses_employee_of_another_user(self):
+		emp = self.make_employee("Ijnuh Owned", self.make_user("us_emp_a@example.com").name)
+		user = self.make_user("us_emp_b@example.com").name
+		self.assertRaises(frappe.ValidationError, api.set_user_employee, user, emp.name)
+		self.assertEqual(frappe.db.get_value("Employee", emp.name, "user_id"), "us_emp_a@example.com")
+
+	def test_link_refuses_administrator(self):
+		emp = self.make_employee("Ygvtf Admin")
+		self.assertRaises(frappe.PermissionError, api.set_user_employee, "Administrator", emp.name)
+
+
+	def test_user_with_several_employees_shows_the_active_one(self):
+		user = self.make_user("usempmany@example.com").name
+		left = self.make_employee("Wsxed Left", user)
+		frappe.db.set_value("Employee", left.name, "status", "Left")
+		active = self.make_employee("Wsxed Active", user)
+		row = {u.name: u for u in api._find_users("Administrator", "usempmany", None, 10)}[user]
+		self.assertEqual(row.employee, active.name)
+
+	def test_unlinked_search_skips_left_employees(self):
+		left = self.make_employee("Rfvtg Gone")
+		frappe.db.set_value("Employee", left.name, "status", "Left")
+		self.assertNotIn(left.name, [e.name for e in api.search_unlinked_employees("Rfvtg")])
+
+	def test_unlinked_search_limit_is_capped(self):
+		with patch.object(frappe, "get_all", return_value=[]) as get_all:
+			api.search_unlinked_employees("", limit=5000)
+		self.assertEqual(get_all.call_args.kwargs["limit"], 100)
+
+	def test_link_refuses_unknown_user_and_unknown_employee(self):
+		emp = self.make_employee("Tgbyh Free")
+		self.assertRaises(frappe.PermissionError, api.set_user_employee, "nobody@example.com", emp.name)
+		user = self.make_user("us_emp_unknown@example.com").name
+		self.assertRaises(frappe.ValidationError, api.set_user_employee, user, "HR-EMP-DOES-NOT-EXIST")
+
+	def test_linking_the_same_employee_again_changes_nothing(self):
+		user = self.make_user("us_emp_same@example.com").name
+		emp = self.make_employee("Yhnuj Same", user)
+		out = api.set_user_employee(user, emp.name)
+		self.assertEqual(out["employee"], emp.name)
+		self.assertEqual(frappe.db.get_value("Employee", emp.name, "user_id"), user)
+
+	def test_employee_calls_refused_without_switcher(self):
+		emp = self.make_employee("Ujmik Off")
+		user = self.make_user("us_emp_off@example.com").name
+		with patch.object(frappe.local, "conf", frappe._dict(frappe.local.conf, user_switcher_enabled=0)):
+			self.assertRaises(frappe.PermissionError, api.set_user_employee, user, emp.name)
+			self.assertRaises(frappe.PermissionError, api.search_unlinked_employees, "")
+		self.assertFalse(frappe.db.get_value("Employee", emp.name, "user_id"))
+
+	def test_employee_calls_refused_for_system_manager(self):
+		sm = self.make_user("us_emp_sm@example.com")
+		sm.add_roles("System Manager")
+		emp = self.make_employee("Ikolp Sm")
+		with patch.object(api, "_real_user", return_value=sm.name):
+			self.assertRaises(frappe.PermissionError, api.set_user_employee, sm.name, emp.name)
+
+	def test_without_employee_doctype(self):
+		user = self.make_user("usempnone@example.com").name
+		with patch.object(api, "_has_employee", return_value=False):
+			self.assertEqual(api.search_unlinked_employees(""), [])
+			row = {u.name: u for u in api._find_users("Administrator", "usempnone", None, 10)}[user]
+			self.assertNotIn("employee", row)
+			self.assertFalse(api.get_context(limit=1)["has_employee"])
+			self.assertRaises(frappe.ValidationError, api.set_user_employee, user, "HR-EMP-00001")
+
+	def test_get_context_reports_employee_support(self):
+		self.assertTrue(api.get_context(limit=1)["has_employee"])
+
+
+class TestCombos(IntegrationTestCase):
+	def setUp(self):
+		frappe.set_user("Administrator")
+		self.conf = patch.object(
+			frappe.local, "conf", frappe._dict(frappe.local.conf, user_switcher_enabled=1)
+		)
+		self.conf.start()
+		self.addCleanup(self.conf.stop)
+		self.users = []
+		for i in range(3):
+			email = f"us_combo_{i}@example.com"
+			if not frappe.db.exists("User", email):
+				frappe.get_doc(
+					{"doctype": "User", "email": email, "first_name": f"Combo {i}", "send_welcome_email": 0}
+				).insert(ignore_permissions=True)
+			self.users.append(email)
+
+	def combos(self):
+		return {c["name"]: [u.name for u in c["users"]] for c in api.get_combos()}
+
+	def test_save_list_and_filter_by_combo(self):
+		api.save_combo("Expense claim testing", [self.users[0], self.users[1], "nobody@example.com"])
+		self.assertEqual(self.combos()["Expense claim testing"], [self.users[0], self.users[1]])
+		names = [u.name for u in api.get_context(combo="Expense claim testing", limit=100)["users"]]
+		self.assertEqual(sorted(names), sorted(self.users[:2]))
+
+	def test_combo_users_carry_roles_and_employee(self):
+		api.save_combo("Info", [self.users[0]])
+		row = next(c for c in api.get_combos() if c["name"] == "Info")["users"][0]
+		self.assertIn("roles", row)
+		if frappe.db.exists("DocType", "Employee"):
+			self.assertIn("employee", row)
+
+	def test_rename_and_update(self):
+		api.save_combo("Shift testing", [self.users[0]])
+		api.save_combo("Shift and attendance", [self.users[2]], old_name="Shift testing")
+		combos = self.combos()
+		self.assertNotIn("Shift testing", combos)
+		self.assertEqual(combos["Shift and attendance"], [self.users[2]])
+
+	def test_order_is_kept_and_can_change(self):
+		api.save_combo("Ordered", [self.users[2], self.users[0], self.users[1]])
+		self.assertEqual(self.combos()["Ordered"], [self.users[2], self.users[0], self.users[1]])
+		api.save_combo("Ordered", [self.users[1], self.users[2], self.users[0]], old_name="Ordered")
+		self.assertEqual(self.combos()["Ordered"], [self.users[1], self.users[2], self.users[0]])
+
+	def test_duplicate_name_refused(self):
+		api.save_combo("Dup", [self.users[0]])
+		self.assertRaises(frappe.ValidationError, api.save_combo, "Dup", [self.users[1]])
+
+	def test_delete(self):
+		api.save_combo("Temp", [self.users[0]])
+		api.delete_combo("Temp")
+		self.assertNotIn("Temp", self.combos())
+
+	def test_refused_without_switcher(self):
+		with patch.object(frappe.local, "conf", frappe._dict(frappe.local.conf, user_switcher_enabled=0)):
+			self.assertRaises(frappe.PermissionError, api.get_combos)
+			self.assertRaises(frappe.PermissionError, api.save_combo, "X", [])
+
+
+	def test_empty_and_too_long_names_refused(self):
+		self.assertRaises(frappe.ValidationError, api.save_combo, "   ", [self.users[0]])
+		self.assertRaises(frappe.ValidationError, api.save_combo, "x" * 101, [self.users[0]])
+
+	def test_rename_onto_another_group_refused(self):
+		api.save_combo("First", [self.users[0]])
+		api.save_combo("Second", [self.users[1]])
+		self.assertRaises(frappe.ValidationError, api.save_combo, "Second", [self.users[0]], old_name="First")
+		combos = self.combos()
+		self.assertEqual(combos["First"], [self.users[0]])
+		self.assertEqual(combos["Second"], [self.users[1]])
+
+	def test_duplicate_members_kept_once(self):
+		api.save_combo("Twice", [self.users[0], self.users[0], self.users[1]])
+		self.assertEqual(self.combos()["Twice"], [self.users[0], self.users[1]])
+
+	def test_deleted_user_drops_out_of_group(self):
+		api.save_combo("Gone", [self.users[0], self.users[1]])
+		frappe.delete_doc("User", self.users[1], ignore_permissions=True)
+		self.assertEqual(self.combos()["Gone"], [self.users[0]])
+
+	def test_group_filter_combines_with_search(self):
+		api.save_combo("Search", [self.users[0], self.users[1]])
+		names = [u.name for u in api.get_context(txt="Combo 1", combo="Search", limit=100)["users"]]
+		self.assertEqual(names, [self.users[1]])
+
+	def test_unknown_group_lists_nobody(self):
+		self.assertEqual(api.get_context(combo="No such group", limit=100)["users"], [])
+
+	def test_groups_belong_to_their_owner(self):
+		api.save_combo("Mine", [self.users[0]])
+		with patch.object(api, "_real_user", return_value="someone_else@example.com"), patch.object(
+			api, "_can_switch", return_value=True
+		):
+			self.assertEqual(api.get_combos(), [])
+			self.assertEqual(api._combo_users("someone_else@example.com", "Mine"), [])
+		self.assertIn("Mine", self.combos())
+
+	def test_deleting_unknown_group_is_harmless(self):
+		api.save_combo("Keep", [self.users[0]])
+		api.delete_combo("Not there")
+		self.assertIn("Keep", self.combos())

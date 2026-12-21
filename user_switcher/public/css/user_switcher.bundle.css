@@ -2336,3 +2336,133 @@
 		display: none !important;
 	}
 }
+
+#us-floating-container .us-employee-field {
+	grid-column: 1 / -1;
+}
+
+#us-floating-container .us-item-employee {
+	font-variant-numeric: tabular-nums;
+}
+
+#us-floating-container .us-emp-link {
+	position: relative;
+	display: flex;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	cursor: pointer;
+}
+
+#us-floating-container .us-emp-link:hover .us-avatar,
+#us-floating-container .us-emp-link:focus-visible .us-avatar {
+	box-shadow: 0 0 0 2px var(--us-accent);
+}
+
+/* Small ID-card badge on the avatar: faint until hovered, solid once the user is linked */
+#us-floating-container .us-emp-badge {
+	position: absolute;
+	right: -4px;
+	bottom: -4px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: var(--us-bg);
+	border: 1px solid var(--us-border-strong);
+	color: var(--us-muted);
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+
+#us-floating-container .us-item.is-active .us-emp-badge,
+#us-floating-container .us-emp-link.is-linked .us-emp-badge {
+	opacity: 1;
+}
+
+#us-floating-container .us-emp-link.is-linked .us-emp-badge {
+	background: var(--us-accent);
+	border-color: var(--us-accent);
+	color: var(--us-accent-fg);
+}
+
+#us-floating-container .us-emp-badge svg {
+	width: 10px;
+	height: 10px;
+}
+
+/* ---------- Combos ---------- */
+
+#us-floating-container .us-combos {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--us-border);
+}
+
+#us-floating-container .us-combo-chip,
+#us-floating-container .us-combo-new,
+#us-floating-container .us-combo-edit {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 999px;
+	font-size: 12px;
+	font-weight: 500;
+	background: var(--us-hover);
+	color: var(--us-label);
+}
+
+#us-floating-container .us-combo-chip:hover,
+#us-floating-container .us-combo-new:hover,
+#us-floating-container .us-combo-edit:hover {
+	color: var(--us-text);
+}
+
+#us-floating-container .us-combo-chip.active {
+	background: var(--us-accent);
+	color: var(--us-accent-fg);
+}
+
+#us-floating-container .us-combo-count {
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
+
+#us-floating-container .us-combo-new,
+#us-floating-container .us-combo-edit {
+	background: transparent;
+	border: 1px dashed var(--us-border-strong);
+}
+
+#us-floating-container .us-combo-edit {
+	padding: 0 7px;
+}
+
+#us-floating-container .us-combos svg {
+	width: 12px;
+	height: 12px;
+}
+
+#us-floating-container .us-combo-users,
+#us-floating-container .us-emp-list {
+	display: flex;
+	flex-direction: column;
+}
+
+#us-floating-container .us-emp-current {
+	margin-bottom: 8px;
+	background: var(--us-hover);
+}
+
+/* In a combo, numbers follow the combo's own order (drag to change), so the global pin star steps aside */
+#us-floating-container.us-combo-mode .us-pin {
+	visibility: hidden;
+}
