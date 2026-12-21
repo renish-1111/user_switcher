@@ -4,13 +4,13 @@
 
 User Switcher is a Frappe and ERPNext app for developers, implementers, and QA teams. It adds a floating switcher to every Desk page and website page. Use it to check permissions, workflows, dashboards, and portal pages as any user. Return to your own account with one key.
 
-![Frappe v16](https://img.shields.io/badge/Frappe-v16-0089FF)
-![Python 3.14+](https://img.shields.io/badge/Python-3.14%2B-3776AB)
+![Frappe v15 | v16](https://img.shields.io/badge/Frappe-v15%20%7C%20v16-0089FF)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green)
 [![GitHub](https://img.shields.io/badge/GitHub-renish--1111%2Fuser__switcher-181717?logo=github)](https://github.com/renish-1111/user_switcher)
 
 <p align="center">
-  <img src="docs/screenshots/switcher-light.png" alt="The switcher open while viewing as a user. It shows the Back to Administrator button, the Manage roles, Doctype access and New test user tiles, a pinned group with a Current tag, the most-used users, and the amber 'Viewing as' banner" width="400">
+  <img src="docs/screenshots/switcher-light.png" alt="The switcher open while viewing as a user. It shows the Back to Administrator button, the action tiles, the Groups row, pinned users with a Current tag, the most-used users, ID-card badges on users linked to an employee, and the amber 'Viewing as' banner" width="400">
   &nbsp;
   <img src="docs/screenshots/manage-roles-dark.png" alt="The Manage roles panel in dark mode. The current roles of the user are ticked and listed first, one role is tagged Removing and one Adding, and the bottom bar counts the changes" width="400">
 </p>
@@ -22,7 +22,7 @@ User Switcher is a Frappe and ERPNext app for developers, implementers, and QA t
 </p>
 
 > [!WARNING]
-> This is a development and testing tool. It is off by default. It works only when **both** `developer_mode` and `user_switcher_enabled` are on (see [Configuration](#configuration)). Every switch is logged. Do not turn it on for a live site unless you accept the risk.
+> This is a development and testing tool. It is off by default. It works only when `user_switcher_enabled` is on in the site config (see [Configuration](#configuration)). Only Administrator can use it. Every switch is logged. Do not turn it on for a live site unless you accept the risk.
 
 ---
 
@@ -50,16 +50,18 @@ User Switcher is a Frappe and ERPNext app for developers, implementers, and QA t
 | **Pinned users** | Click the star on a user to pin that user at the top. Each pinned user keeps a fixed number (1, 2, 3, and so on), even after you switch. |
 | **Drag to reorder** | Drag a pinned user up or down. The other rows slide out of the way, and the new order is saved when you drop. |
 | **Most used** | Users you switch to often come next. They are ranked by how often and how recently you pick them. |
+| **Groups** | Save a named set of users for one kind of testing, such as "Expense claim testing" or "Shift and attendance". Pick a group to list only its users, each with its own number. Groups are saved on the server. |
+| **Employee link** | Click a user's picture to link that user to an Employee, change the employee, or remove the link. A badge on the picture shows linked users. Search finds users by employee ID or name. Needs ERPNext or HRMS. |
 | **Keyboard first** | Press `Ctrl+Shift+S` to open the switcher. Press `1` to `9` to switch. Press `Ctrl+Shift+A` to go back from any page. |
 | **"Viewing as" banner** | While you are switched, a thin amber frame and a "Viewing as … · Back" pill show on every page. They never block clicks. |
 | **Manage roles** | Give or remove roles for the user you are viewing as. The roles that user already has show first, ticked. |
 | **Doctype access** | Choose which roles can select, read, write, create, delete, submit, cancel, or amend a doctype. The roles of the user you are viewing as show first. |
 | **Fix access** | While you are switched, a "Not permitted" error shows a **Fix access** link. It opens Doctype access for that doctype. |
-| **Create test users** | Make a user with the roles you choose. Switch into that user right away. The app sends no welcome email. |
-| **Search and filters** | Search by name or email. Filter by System users or Website users. |
+| **Create test users** | Make a user with the roles you choose, and optionally link it to an employee. Switch into that user right away. The app sends no welcome email. |
+| **Search and filters** | Search by name, email, employee ID, or employee name. Show all users or only System users, or filter by role. |
 | **How-to guide** | Click the **ⓘ** button next to **Hide**. A short guide in plain language explains every feature. |
 | **Audit trail** | Every switch is saved in the read-only **User Switch Log**. A report lists the log with filters. |
-| **Safe by default** | It needs two settings. It ends a switched session when the real user loses the right to switch. It logs refused requests. |
+| **Safe by default** | It is off until you turn it on in the site config, and only Administrator can use it. It ends a switched session when the real user loses the right to switch. It logs refused requests. |
 | **Looks native** | It uses the Frappe theme colors, so it follows light mode and dark mode. It works on small screens and respects the reduced-motion setting. |
 
 ---
@@ -77,9 +79,9 @@ bench build --app user_switcher
 bench --site $SITE clear-cache
 ```
 
-Then turn the app on for the site. Set `developer_mode` and `user_switcher_enabled` (see [Configuration](#configuration)). Hard-refresh the browser with `Ctrl+Shift+R`. The switcher button shows at the bottom-right of every page.
+Then turn the app on for the site with `bench --site $SITE set-config user_switcher_enabled 1` (see [Configuration](#configuration)). Log in as Administrator and hard-refresh the browser with `Ctrl+Shift+R`. The switcher button shows at the bottom-right of every page.
 
-**Requirements:** Frappe v16 and Python 3.14 or newer. ERPNext is optional. The app works on plain Frappe.
+**Requirements:** Frappe v15 or v16, and Python 3.10 or newer. ERPNext or HRMS is optional. Without them the app works on plain Frappe, and the employee features are hidden.
 
 ---
 
@@ -115,14 +117,58 @@ To change the order, drag a pinned user up or down. The other pinned users slide
 > [!NOTE]
 > Drag and drop needs a mouse. It does not work on touch screens. The order is saved in your browser, not on the server.
 
+### Groups
+
+A group is a named set of users for one kind of testing, for example "Expense claim testing" with an employee, an approver, and an accountant.
+
+1. Open the switcher. The row under **All** and **System** shows **All users**, one chip for each group, and **+ Group**.
+2. Click **+ Group**. A panel opens inside the switcher.
+3. Type a name. Search for users and tick them. The ticked users show at the top under **In this group**.
+4. Click **Save**. The new group is selected.
+
+<p align="center">
+  <img src="docs/screenshots/group-light.png" alt="The group Expense claim testing is selected. Its four users are numbered 1 to 4 in the group's own order, and the user you are viewing as has the Current tag" width="400">
+  &nbsp;
+  <img src="docs/screenshots/group-panel-light.png" alt="The Edit group panel inside the switcher, with the group name, a user search box, the ticked users under In this group, and Delete, Cancel and Save buttons" width="400">
+</p>
+
+Click a group's chip to list only its users. Click **All users** to see everyone again. The switcher remembers the group you picked last.
+
+Inside a group:
+
+- Every user has a number, **1**, **2**, **3**, and so on, in the group's own order. The number keys switch to them.
+- Drag a user up or down to change its number. The new order is saved when you drop.
+- If you are viewing as a user of the group, that user stays in its place with the green **Current** tag.
+- The pin star is hidden. Pins belong to **All users**.
+
+To rename a group, add or remove users, or delete it, select the group and click the small edit button next to its chip. Deleting a group does not change its users.
+
+Groups are saved on the server for the account you logged in with, so they show in every browser. Other users do not see your groups.
+
+### Linking a user to an employee
+
+This needs the Employee doctype, from ERPNext or HRMS.
+
+1. Open the switcher and click a user's **picture** (the round initials or photo). Clicking anywhere else on the row still switches to that user.
+2. A panel opens. It shows the employee the user is linked to now, if any.
+3. Search for an employee and pick one. The list shows only employees that have no user yet and have not left.
+4. Click **Link**, or **Change link** if the user already had one. To unlink, click **Remove link**.
+
+<p align="center"><img src="docs/screenshots/link-employee-light.png" alt="The Link employee panel for a user who is not linked yet. Three employees without a user are listed, one is picked, and the Link button is on" width="400"></p>
+
+A linked user has a dark ID-card badge on the corner of the picture, and the employee ID shows after the email. Search also finds users by employee ID or employee name.
+
+The app sets **User ID** on the Employee. ERPNext then gives the user the **Employee** role and copies the date of birth and gender, as it always does. The app refuses an employee that is already linked to another user. When the app deletes a test user in **Clean up**, it clears the employee link first.
+
 ### Creating a test user
 
 1. Open the switcher and click **New test user**.
 2. Enter a full name. The email fills in as `<name>@example.com`. You can change it.
-3. Tick the roles, or click a **Role profile** in the row above them to tick that profile's roles in one go (scroll the row sideways to see more; click it again to clear). The bottom bar shows if the result is a **System User** or a **Website User**. Frappe decides this from the roles.
-4. Click **Create & switch**, or click **Create**.
+3. Optional: pick an employee in **Link to employee**. The list shows only employees with no user yet. An empty name fills in from the employee. The new user becomes that employee's User ID.
+4. Tick the roles, or click a **Role profile** in the row above them to tick that profile's roles in one go (scroll the row sideways to see more; click it again to clear). The bottom bar shows if the result is a **System User** or a **Website User**. Frappe decides this from the roles.
+5. Click **Create & switch**, or click **Create**.
 
-<p align="center"><img src="docs/screenshots/create-test-user-light.png" alt="The new test user form with a name and an email. The Accountant role profile is picked, so its three roles are ticked" width="400"></p>
+<p align="center"><img src="docs/screenshots/create-test-user-light.png" alt="The new test user form with a name, an email and an employee to link. The Accountant role profile is picked, so its three roles are ticked" width="400"></p>
 
 The app sends no welcome email to a test user. The bio of the user says "Test user created with User Switcher by …". Use the bio to find and delete test users later.
 
@@ -138,8 +184,7 @@ The app sends no welcome email to a test user. The bio of the user says "Test us
 These rules apply:
 
 - The **Manage roles** button does not show when you are viewing as Administrator.
-- You cannot edit Guest or other System Managers.
-- You cannot remove System Manager from your own account.
+- You cannot edit Administrator or Guest.
 - The roles All, Guest, Administrator, and Desk User are never offered.
 
 Roles are saved on the User. The change shows in the Version history of that user.
@@ -202,17 +247,16 @@ The number keys do nothing while the how-to guide or a form is open.
 
 ## Configuration
 
-The switcher works only when **both** settings are on in the site config. `developer_mode` alone is not enough, because people often leave it on by habit or by mistake on a live site.
+The switcher works only when `user_switcher_enabled` is on in the site config. `developer_mode` is not needed.
 
 ```bash
-bench --site $SITE set-config developer_mode 1
 bench --site $SITE set-config user_switcher_enabled 1
-bench restart
+bench --site $SITE clear-cache
 ```
 
-To turn the app off, remove either setting. The button disappears and the API refuses all requests. A session that someone switched into ends on its next request.
+To turn the app off, remove the setting or set it to `0`. The button disappears and the API refuses all requests. A session that someone switched into ends on its next request.
 
-**Who can switch:** Administrator, and any enabled user with the **System Manager** role. A System Manager cannot switch into Administrator. A System Manager also cannot switch into another System Manager, unless the first user created the second user and the second user has no password. To change the allowed roles, edit `ALLOWED_ROLES` in `user_switcher/api.py`.
+**Who can switch:** only **Administrator**. System Managers cannot use the switcher. To let more roles switch, add them to `ALLOWED_ROLES` in `user_switcher/api.py`. A user with such a role still cannot switch into Administrator, or into another user of an allowed role, unless the first user created the second user and the second user has no password.
 
 **Logs:** the app writes refused requests, ended sessions, and doctype access changes to `logs/user_switcher.log` in the bench folder. It writes the same lines to `sites/$SITE/logs/user_switcher.log`.
 
@@ -220,25 +264,26 @@ To turn the app off, remove either setting. The button disappears and the API re
 
 ## Security model
 
-User Switcher lets a System Manager act as other users. The app limits this power with the rules below.
+User Switcher lets Administrator act as other users. The app limits this power with the rules below.
 
 | Rule | How the app enforces it |
 |---|---|
 | Only allowed users can switch | The server checks every API call. Hiding the button in the browser is only a convenience. |
-| Two settings, not one | The app needs `developer_mode` **and** `user_switcher_enabled`. Only an enabled user can switch. |
+| Off by default | The app needs `user_switcher_enabled` in the site config. Only Administrator can switch, unless you add roles to `ALLOWED_ROLES`. |
 | Permission follows the **real** user | The check uses the account that logged in. Switching into a user with fewer rights does not stop you from switching back. |
-| No escalation to Administrator | Only the real Administrator can switch into `Administrator`. A System Manager cannot. |
+| No escalation to Administrator | Only the real Administrator can switch into `Administrator`. |
 | No cross-site request forgery | Switching, creating users, and changing roles accept only POST requests, protected by the Frappe CSRF token. |
 | Links cannot switch you | The app has no page or link that starts a switch. A switch starts only from a button in the switcher, and it sends a POST request with the CSRF token. |
 | Real sessions | The app creates a new session, with the same method as the Frappe Impersonate feature. It then deletes the old session. |
-| No orphaned sessions | A switched session ends on its next request if the real user is disabled, loses System Manager, or the app is turned off. |
+| No orphaned sessions | A switched session ends on its next request if the real user is disabled, loses the right to switch, or the app is turned off. |
 | Auditable | Every switch is saved in the read-only **User Switch Log** (who, into whom, when, IP address). The app writes the log first. If the write fails, the switch does not happen. |
 | Role changes are traceable | The app saves role changes on the User. They show in the Version history, tagged as impersonated when someone makes them while switched. |
 | Refusals are logged | The app writes refused switch, role, and test-user requests to `logs/user_switcher.log`, with the user, the target, and the IP address. |
 | Safe output | The app escapes names, emails, and image URLs as HTML wherever it shows them. |
 | Test-user safety | The app checks role names against the Role list. It never assigns `Administrator`, `All`, `Guest`, or `Desk User`. |
 | Doctype access limits | Only a user who can switch can change doctype rules. The rules for `All`, `Guest`, `Administrator`, and `Desk User` cannot be changed. The app writes each change to `logs/user_switcher.log`. |
-| Role management limits | Only a user who can switch can change roles. Administrator and Guest cannot be edited. Other System Managers are off limits, as they are for switching. A user cannot remove System Manager from their own account. |
+| Role management limits | Only a user who can switch can change roles. Administrator and Guest cannot be edited. |
+| Employee links and groups | Only a user who can switch can link employees or use groups. An employee that belongs to another user is refused. Each account sees only its own groups. |
 
 ---
 
@@ -253,7 +298,9 @@ User Switcher lets a System Manager act as other users. The app limits this powe
 │   Manage roles     ── set_user_roles ─────┼─POST──►│   session.set_impersonated()    │
 │   banner           ── create_test_user ───┼─POST──►│   delete the old session        │
 │                                           │        │                                 │
-│ localStorage: pins + usage, per real user │        │ hooks: extend_bootinfo,         │
+│ localStorage: pins + usage, per real user │        │ groups: DefaultValue, per real  │
+│                                           │        │   user; Employee.user_id link   │
+│                                           │        │ hooks: extend_bootinfo,         │
 │                                           │        │        before_request           │
 └───────────────────────────────────────────┘        └─────────────────────────────────┘
 ```
@@ -263,6 +310,9 @@ User Switcher lets a System Manager act as other users. The app limits this powe
 - **Boot:** the `extend_bootinfo` hook sets `frappe.boot.user_switcher_allowed`. Desk makes no extra request when a page loads. Website pages ask once for each browser session and remember the answer.
 - **Orphaned sessions:** the `before_request` hook checks every switched session. It ends the session if the real user may no longer switch.
 - **Pins and usage:** the browser keeps them in `localStorage`, separately for each real user. They stay in that browser. The app never sends them to the server.
+- **Groups:** the server keeps each group as a `DefaultValue` row under `__user_switcher_combos:<real user>`, with the user ids in order. The group you picked last is kept in `localStorage`.
+- **Employee link:** the app sets `User ID` on the Employee. `get_context` tells the browser if the Employee doctype exists, because website pages do not get the Desk boot info.
+- **Side panels:** the group and employee screens are built inside the switcher with plain inputs. They do not use Frappe dialogs, so they work the same on Desk and website pages.
 - **Drag and drop:** the browser swaps the pinned rows in the page while you drag and animates the move. It saves the new order only when you drop.
 
 ### Project layout
@@ -281,6 +331,7 @@ user_switcher/
 │   └── user_switcher/
 │       ├── doctype/user_switch_log/    # read-only audit log
 │       └── report/user_switch_log_report/
+├── cypress/e2e/                        # browser tests
 └── docs/screenshots/
 ```
 
@@ -292,13 +343,18 @@ All methods are in `user_switcher.api`. The **real** user of the caller must be 
 
 | Method | HTTP | Arguments | Returns |
 |---|---|---|---|
-| `get_context` | GET | `txt?`, `user_type?` (`System User` or `Website User`), `limit=30` (maximum 100, `0` only checks permission) | `{allowed, real_user, current_user, is_switched, users[]}`. Each user includes `roles`. |
+| `get_context` | GET | `txt?`, `user_type?` (`System User` or `Website User`), `role?`, `role_match?`, `combo?` (a group name), `limit=30` (maximum 100, `0` only checks permission) | `{allowed, real_user, current_user, is_switched, has_employee, users[]}`. Each user includes `roles`, and `employee` and `employee_name` when Employee exists. |
 | `switch_to_user` | POST | `target_user` | `{current_user}`. Sets the new session cookie. |
 | `switch_back` | POST | none | The same as `switch_to_user(<real user>)` |
 | `get_assignable_roles` | GET | none | `[{name, desk_access}]` |
 | `get_user_roles` | GET | `user` | `["Role", ...]` (without the automatic roles) |
 | `set_user_roles` | POST | `user`, `roles` (list or JSON) | `{name, user_type, roles}` |
-| `create_test_user` | POST | `full_name`, `email`, `roles` (list or JSON), `switch=1` | `{name, full_name, user_type, roles}` |
+| `create_test_user` | POST | `full_name`, `email`, `roles` (list or JSON), `switch=1`, `employee?` | `{name, full_name, user_type, roles, employee}` |
+| `get_combos` | GET | none | Your groups: `[{name, users[]}]`, users in order |
+| `save_combo` | POST | `name`, `users` (list or JSON, in order), `old_name?` (to rename) | All your groups |
+| `delete_combo` | POST | `name` | All your groups that are left |
+| `search_unlinked_employees` | GET | `txt?`, `limit=20` (maximum 100) | Employees with no user that have not left: `[{name, employee_name, company, status}]` |
+| `set_user_employee` | POST | `user`, `employee` (empty removes the link) | `{user, employee, employee_name}` |
 
 Example:
 
@@ -318,13 +374,15 @@ Other client code can call `frappe.user_switcher.switch_to({ name })` and `frapp
 
 | Problem | Fix |
 |---|---|
-| The button does not show | Make sure `developer_mode` and `user_switcher_enabled` are both set. Make sure you are Administrator or a System Manager. Run `bench build --app user_switcher`, `bench restart`, and `bench --site $SITE clear-cache`. Then hard-refresh the browser. |
+| The button does not show | Make sure `user_switcher_enabled` is set. Make sure you are logged in as Administrator. Run `bench build --app user_switcher`, `bench restart`, and `bench --site $SITE clear-cache`. Then hard-refresh the browser. |
 | Old behavior or `[object Object]` labels | The build is old. Rebuild, clear the cache, and hard-refresh the browser. |
 | Ctrl+K no longer switches users | The app removed this feature. Use the switcher button or `Ctrl+Shift+S`. |
 | The old `/app/user-switch` page still opens after an update | Run `bench --site $SITE migrate`. A patch deletes the page record. |
-| "You are not permitted to switch into this user" | The target is Administrator or another System Manager. Log in as Administrator to switch into Administrator. |
+| "You are not permitted to switch into this user" | The target is Administrator, or you are not logged in as Administrator. |
 | The **Manage roles** button is missing | You are viewing as Administrator. The app does not edit the roles of Administrator. |
 | Drag and drop does not work | It needs a mouse. It does not work on touch screens. |
+| No badge on the pictures, no employee search | The site has no Employee doctype. Install ERPNext or HRMS. |
+| The employee list is empty | Every employee already has a user, or has left. Only employees with no user are offered. |
 | You are signed out while switched | The real user lost the right to switch, or an admin turned the app off. Log in again. Check `logs/user_switcher.log`. |
 | The widget covers part of the page | Click **Hide** in the switcher. It stays hidden until the next browser session. Press `Ctrl+Shift+S` to bring it back. |
 
@@ -336,10 +394,29 @@ Other client code can call `frappe.user_switcher.switch_to({ name })` and `frapp
 cd apps/user_switcher
 pre-commit install                                    # ruff, eslint, prettier, pyupgrade
 bench build --app user_switcher --watch               # or: bench start
-bench --site $SITE run-tests --app user_switcher      # server tests
 ```
 
-The tests need a site with the app installed. They roll back their changes. Where the code commits (the `before_request` hook), the test replaces the commit.
+### Tests
+
+Server tests need a site with the app installed and tests allowed:
+
+```bash
+bench --site $SITE set-config allow_tests true
+bench --site $SITE run-tests --app user_switcher
+bench --site $SITE set-config allow_tests false
+```
+
+The tests roll back their changes. Where the code commits (the `before_request` hook), the test replaces the commit. The employee tests run only when the Employee doctype exists, and they create their own employees.
+
+Browser tests use Cypress and a running site with `user_switcher_enabled` on:
+
+```bash
+cd apps/user_switcher
+npm install
+CYPRESS_baseUrl=http://$SITE:8000 CYPRESS_adminPassword=<admin password> npx cypress run
+```
+
+`cypress/e2e/groups_and_employees.cy.js` creates its own test users and group and deletes them at the end. Its employee tests are skipped when the site has no Employee doctype or no employee without a user.
 
 Contributions are welcome. [Open an issue](https://github.com/renish-1111/user_switcher/issues) that describes the change before you send a large pull request.
 
