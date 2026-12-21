@@ -14,6 +14,7 @@ AUTOMATIC_ROLES = ["All", "Guest", "Administrator", "Desk User"]
 DOCTYPE_VIEWS = ("List", "Form", "Report", "Tree", "Image", "Kanban", "Calendar", "Gantt", "Dashboard", "Map")
 # ? DefaultValue PARENT HOLDING EACH USER'S ROLES FROM BEFORE THE SWITCHER FIRST CHANGED THEM
 ROLE_SNAPSHOTS = "__user_switcher_roles"
+COMBOS = "__user_switcher_combos"
 # Offered in the User permissions screen before anything is typed (after the ones the site already uses)
 COMMON_PERMISSION_DOCTYPES = (
 	"Company",
@@ -233,6 +234,7 @@ def get_context(
 	cached: list | str | None = None,
 	role: list | str | None = None,
 	role_match: str = "any",
+	combo: str | None = None,
 ):
 	"""Return switcher state and a filtered user list.
 
@@ -244,6 +246,7 @@ def get_context(
 			or disabled come back in `stale` so the UI can forget them.
 		role: Optional role, or list (or JSON list) of roles, to filter by.
 		role_match: "all" returns users holding every role in `role`; anything else, any of them.
+		combo: Optional name of one of the caller's saved combos; only its users are listed.
 
 	Returns:
 		`{"allowed": False}` for unauthorised users (never throws), else the switcher state.
@@ -254,19 +257,21 @@ def get_context(
 
 	try:
 		limit = int(limit)
-	except ValueError, TypeError:
+	except (ValueError, TypeError):
 		limit = 30
 	limit = max(0, min(limit, 100))
 	if not limit:
 		return {"allowed": True}
 
-	users = _find_users(real_user, txt, user_type, limit, _str_list(role), role_match == "all")
+	names = _combo_users(real_user, combo) if combo else None
+	users = _find_users(real_user, txt, user_type, limit, _str_list(role), role_match == "all", names)
 
 	return {
 		"allowed": True,
 		"real_user": _user_info(real_user),
 		"current_user": _user_info(frappe.session.user),
 		"is_switched": real_user != frappe.session.user,
+		"has_employee": _has_employee(),
 		"users": users,
 		"stale": _stale_users(cached),
 	}
@@ -320,6 +325,7 @@ def _find_users(
 	limit: int,
 	roles: list[str] | None = None,
 	match_all: bool = False,
+	names: list[str] | None = None,
 ) -> list[dict]:
 	exclude_users = {"Guest"}
 	if getattr(frappe.session, "user", None):
@@ -332,12 +338,17 @@ def _find_users(
 		filters.append(["user_type", "=", user_type])
 	if roles:
 		filters.append(["name", "in", _users_with_roles(roles, match_all) or [""]])
+	if names is not None:
+		filters.append(["name", "in", names or [""]])
 
 	or_filters = None
 	clean_txt = str(txt or "").strip()
 	if clean_txt:
 		like = f"%{_escape_like(clean_txt)}%"
-		or_filters = {"name": ["like", like], "full_name": ["like", like]}
+		or_filters = [["name", "like", like], ["full_name", "like", like]]
+		employee_users = _users_for_employee_text(like)
+		if employee_users:
+			or_filters.append(["name", "in", employee_users])
 
 	users = frappe.get_all(
 		"User",
@@ -349,7 +360,247 @@ def _find_users(
 		ignore_permissions=True,
 	)
 	_attach_roles(users)
+	_attach_employees(users)
 	return users
+
+
+# ---------- combos: named sets of users for one kind of testing ----------
+
+
+def _combo_parent(real_user: str) -> str:
+	return f"{COMBOS}:{real_user}"
+
+
+def _combo_users(real_user: str, combo: str) -> list[str]:
+	value = frappe.db.get_default(str(combo or "").strip(), parent=_combo_parent(real_user))
+	return _str_list(frappe.parse_json(value)) if value else []
+
+
+def _combo_caller(action: str) -> str:
+	real_user = _real_user()
+	if not _can_switch(real_user):
+		_deny(_("Not permitted"), action)
+	return frappe.db.get_value("User", real_user, "name") or real_user
+
+
+@frappe.whitelist()
+def get_combos() -> list[dict]:
+	"""The caller's saved combos, sorted by name, each with its users' display info.
+
+	Returns:
+		`[{"name", "users": [{"name", "full_name", "user_image", "user_type"}, ...]}, ...]`; users that
+		were deleted since are left out.
+
+	Raises:
+		frappe.PermissionError: Caller may not switch users.
+	"""
+	real_user = _combo_caller("get_combos")
+	rows = frappe.get_all(
+		"DefaultValue",
+		filters={"parent": _combo_parent(real_user)},
+		fields=["defkey", "defvalue"],
+		order_by="defkey asc",
+		ignore_permissions=True,
+	)
+	combos = [{"name": r.defkey, "users": _str_list(frappe.parse_json(r.defvalue))} for r in rows]
+	all_names = {n for c in combos for n in c["users"]}
+	info = {
+		u.name: u
+		for u in frappe.get_all(
+			"User",
+			filters={"name": ["in", list(all_names) or [""]]},
+			fields=["name", "full_name", "user_image", "user_type"],
+			ignore_permissions=True,
+		)
+	}
+	members = list(info.values())
+	_attach_roles(members)
+	_attach_employees(members)
+	for c in combos:
+		c["users"] = [info[n] for n in c["users"] if n in info]
+	return combos
+
+
+@frappe.whitelist(methods=["POST"])
+def save_combo(name: str, users: list | str | None = None, old_name: str | None = None) -> list[dict]:
+	"""Create or update a combo; pass `old_name` to rename one.
+
+	Args:
+		name: The combo's name, e.g. "Expense claim testing".
+		users: User ids (or their JSON) in the combo; unknown ids are dropped.
+		old_name: The combo's current name when renaming it.
+
+	Returns:
+		All the caller's combos, as `get_combos` returns them.
+
+	Raises:
+		frappe.PermissionError: Caller may not switch users.
+		frappe.ValidationError: Name is empty or too long, or another combo already has it.
+	"""
+	real_user = _combo_caller("save_combo")
+	parent = _combo_parent(real_user)
+	name = str(name or "").strip()
+	old_name = str(old_name or "").strip() or None
+	if not name:
+		frappe.throw(_("Group name is required"))
+	if len(name) > 100:
+		frappe.throw(_("Group name must be 100 characters or fewer"))
+	if name != old_name and frappe.db.get_default(name, parent=parent) is not None:
+		frappe.throw(_("A group named {0} already exists").format(name))
+
+	wanted = list(dict.fromkeys(_str_list(users)))
+	known = set(frappe.get_all("User", filters={"name": ["in", wanted or [""]]}, pluck="name"))
+	members = [u for u in wanted if u in known]
+
+	if old_name and old_name != name:
+		frappe.defaults.clear_default(key=old_name, parent=parent)
+	frappe.defaults.clear_default(key=name, parent=parent)
+	frappe.db.set_default(name, frappe.as_json(members), parent=parent)
+	return get_combos()
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_combo(name: str) -> list[dict]:
+	"""Delete one of the caller's combos; returns the rest, as `get_combos` returns them."""
+	real_user = _combo_caller("delete_combo")
+	frappe.defaults.clear_default(key=str(name or "").strip(), parent=_combo_parent(real_user))
+	return get_combos()
+
+
+# ---------- employee link ----------
+
+
+def _has_employee() -> bool:
+	return bool(frappe.db.exists("DocType", "Employee"))
+
+
+def _users_for_employee_text(like: str) -> list[str]:
+	"""User ids linked to an Employee whose id or name matches the LIKE pattern."""
+	if not _has_employee():
+		return []
+	return frappe.get_all(
+		"Employee",
+		filters={"user_id": ["is", "set"]},
+		or_filters={"name": ["like", like], "employee_name": ["like", like]},
+		pluck="user_id",
+		limit=100,
+		ignore_permissions=True,
+	)
+
+
+def _attach_employees(users: list[dict]) -> None:
+	"""Add each user's linked Employee as `employee` and `employee_name`; Active ones win, then the newest."""
+	if not users or not _has_employee():
+		return
+	rows = frappe.get_all(
+		"Employee",
+		filters={"user_id": ["in", [u.name for u in users]]},
+		fields=["name", "employee_name", "user_id", "status"],
+		order_by="creation asc",
+		ignore_permissions=True,
+	)
+	by_user = {}
+	for row in rows:
+		held = by_user.get(row.user_id)
+		if not held or row.status == "Active" or held.status != "Active":
+			by_user[row.user_id] = row
+	for u in users:
+		emp = by_user.get(u.name)
+		u["employee"] = emp.name if emp else None
+		u["employee_name"] = emp.employee_name if emp else None
+
+
+@frappe.whitelist()
+def search_unlinked_employees(txt: str | None = None, limit: int | str = 20) -> list[dict]:
+	"""Employees with no user yet, for the Employee picker in Create test user.
+
+	Args:
+		txt: Optional text matched against the employee id and name.
+
+	Returns:
+		Up to `limit` (max 100) `{"name", "employee_name", "company", "status"}`, Active first;
+		empty without Employee.
+
+	Raises:
+		frappe.PermissionError: Caller may not switch users.
+	"""
+	if not _can_switch():
+		_deny(_("Not permitted"), "search_unlinked_employees")
+	if not _has_employee():
+		return []
+	or_filters = None
+	clean_txt = str(txt or "").strip()
+	if clean_txt:
+		like = f"%{_escape_like(clean_txt)}%"
+		or_filters = {"name": ["like", like], "employee_name": ["like", like]}
+	return frappe.get_all(
+		"Employee",
+		filters=[["user_id", "is", "not set"], ["status", "!=", "Left"]],
+		or_filters=or_filters,
+		fields=["name", "employee_name", "company", "status"],
+		order_by="status asc, modified desc",
+		limit=max(1, min(cint(limit) or 20, 100)),
+		ignore_permissions=True,
+	)
+
+
+def _link_employee(employee: str, user: str) -> None:
+	"""Set `user` as the employee's User ID; refuses an employee that already has one."""
+	if not _has_employee() or not frappe.db.exists("Employee", employee):
+		frappe.throw(_("Employee {0} not found").format(employee))
+	linked = frappe.db.get_value("Employee", employee, "user_id", for_update=True)
+	if linked:
+		frappe.throw(_("Employee {0} is already linked to {1}").format(employee, linked))
+	emp = frappe.get_doc("Employee", employee)
+	emp.user_id = user
+	emp.flags.ignore_permissions = True
+	emp.save()
+
+
+@frappe.whitelist(methods=["POST"])
+def set_user_employee(user: str, employee: str | None = None) -> dict:
+	"""Link an existing user to an Employee, change that link, or clear it.
+
+	Args:
+		user: The user to link.
+		employee: An Employee with no user yet; empty clears the user's employee link.
+
+	Returns:
+		`{"user", "employee", "employee_name"}` after the change.
+
+	Raises:
+		frappe.PermissionError: Caller may not switch users, or may not switch into `user`.
+		frappe.ValidationError: The employee already belongs to another user.
+	"""
+	real_user = _real_user()
+	if not _can_switch(real_user):
+		_deny(_("Not permitted to link employees"), "set_user_employee", user)
+	if not _has_employee():
+		frappe.throw(_("Employee is not installed on this site"))
+	user = frappe.db.get_value("User", str(user or "").strip(), "name")
+	if not user or user in ("Administrator", "Guest") or user in _blocked_targets(real_user):
+		_deny(_("Not permitted to link this user"), "set_user_employee", user)
+
+	employee = str(employee or "").strip() or None
+	current = frappe.get_all("Employee", filters={"user_id": user}, pluck="name", ignore_permissions=True)
+	if employee not in current:
+		_unlink_employees(user)
+		if employee:
+			_link_employee(employee, user)
+	frappe.logger("user_switcher").info(
+		"employee link: real_user=%s user=%s employee=%s", real_user, user, employee
+	)
+	row = frappe._dict(name=user)
+	_attach_employees([row])
+	return {"user": user, "employee": row["employee"], "employee_name": row["employee_name"]}
+
+
+def _unlink_employees(user: str) -> None:
+	"""Clear User ID on every Employee linked to `user`, so the user can be deleted."""
+	if not _has_employee():
+		return
+	for name in frappe.get_all("Employee", filters={"user_id": user}, pluck="name", ignore_permissions=True):
+		frappe.db.set_value("Employee", name, "user_id", None)
 
 
 def _user_info(user: str) -> dict:
@@ -566,7 +817,11 @@ def get_role_profiles() -> list[dict]:
 
 @frappe.whitelist(methods=["POST"])
 def create_test_user(
-	full_name: str, email: str, roles: list | str | None = None, switch: int | str | bool = 1
+	full_name: str,
+	email: str,
+	roles: list | str | None = None,
+	switch: int | str | bool = 1,
+	employee: str | None = None,
 ):
 	"""Create an enabled test user with the given roles, optionally switching into it.
 
@@ -575,9 +830,10 @@ def create_test_user(
 		email: Unique email, used as the User id.
 		roles: List (or JSON string) of role names; automatic and disabled roles are dropped.
 		switch: Truthy to switch into the new user right after creation.
+		employee: Optional Employee with no user yet; the new user becomes its User ID.
 
 	Returns:
-		Dict with the new user's `name`, `full_name`, `user_type` and `roles`.
+		Dict with the new user's `name`, `full_name`, `user_type`, `roles` and `employee`.
 
 	Raises:
 		frappe.PermissionError: Caller may not switch users.
@@ -625,6 +881,11 @@ def create_test_user(
 	# ? WHILE SWITCHED, THE INSERT OWNER IS THE IMPERSONATED USER; _blocked_targets NEEDS THE REAL ONE
 	frappe.db.set_value("User", user.name, "owner", real_user, update_modified=False)
 
+	employee = str(employee or "").strip() or None
+	if employee:
+		# A failure here aborts the request, which rolls back the new user too
+		_link_employee(employee, user.name)
+
 	if cint(switch):
 		switch_to_user(user.name)
 
@@ -633,6 +894,7 @@ def create_test_user(
 		"full_name": user.full_name,
 		"user_type": user.user_type,
 		"roles": sorted(valid_roles),
+		"employee": employee,
 	}
 
 
@@ -1116,6 +1378,7 @@ def get_cleanup() -> dict:
 
 	test_users = _test_users(real_user)
 	_attach_roles(test_users)
+	_attach_employees(test_users)
 
 	snapshots = frappe.get_all(
 		"DefaultValue",
@@ -1189,6 +1452,7 @@ def remove_test_users(users: list | str, action: str = "delete") -> dict:
 			continue
 		frappe.db.savepoint("us_remove_user")
 		try:
+			_unlink_employees(name)
 			frappe.delete_doc("User", name, ignore_permissions=True)
 			out["deleted"].append(name)
 			frappe.defaults.clear_default(key=name, parent=ROLE_SNAPSHOTS)
